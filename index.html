@@ -1,0 +1,262 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Гонки сверху</title>
+<style>
+/* Layout: полноэкранный холст, приборы по углам, сенсорные кнопки снизу. Один вид: вечерний автодром. */
+:root{color-scheme:dark;--bg:#14261d;--panel:#0e1512d9;--fg:#f4f6ef;--dim:#a9b8ae;--accent:#ffc928}
+html,body{height:100%;margin:0;overflow:hidden}
+body{background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#game{position:relative;width:100%;height:100%}
+canvas{display:block;width:100%;height:100%}
+.hud{position:absolute;top:10px;background:var(--panel);border-radius:8px;padding:8px 12px;font-variant-numeric:tabular-nums}
+#info{left:12px}#speed{right:12px;text-align:right}
+.hud b{color:var(--accent);font-size:22px}.hud small{color:var(--dim);display:block}
+button{font:inherit;color:var(--fg);background:var(--panel);border:2px solid #ffffff40;cursor:pointer;touch-action:none}
+button:focus-visible{outline:3px solid var(--accent)}
+.pad{position:absolute;bottom:20px;display:none;gap:8px}
+.touch .pad{display:flex}
+#left{left:10px}#right{right:10px}
+[hidden]{display:none!important}
+#extra{right:10px;bottom:calc(32px + clamp(70px,min(21vw,28vh),120px))}.pad#extra button{font-size:17px}
+.autogas .pad [data-k=up]{display:none}
+.autogas .pad button{width:clamp(70px,min(27vw,30vh),130px);height:clamp(70px,min(27vw,30vh),130px)}
+.autogas #extra{bottom:calc(32px + clamp(70px,min(27vw,30vh),130px))}
+#autorow{display:none;margin:10px 0}.touch #autorow{display:block}#auto{width:22px;height:22px;vertical-align:middle}
+.pad button{width:clamp(70px,min(21vw,28vh),120px);height:clamp(70px,min(21vw,28vh),120px);border-radius:50%;font-size:30px;font-weight:700}
+.pad button.on{background:var(--accent);color:#14261d}
+#menu{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#08100cb3;padding:16px}
+#card{max-height:100%;overflow:auto;touch-action:pan-y;width:100%;background:#101a15;border-radius:12px;padding:20px 24px;max-width:340px;text-align:center}
+#card h1{margin:0 0 8px;font-size:26px}#card p{margin:8px 0;color:var(--dim)}
+#card input[type=text]{font:inherit;font-size:17px;padding:10px;margin:4px 0;width:100%;box-sizing:border-box;border-radius:8px;border:2px solid #ffffff40;background:#08100c;color:var(--fg);user-select:text;-webkit-user-select:text}
+.row{display:flex;gap:8px;align-items:center;margin:4px 0}.row input{min-width:0}.row button{flex:none}
+.btn{border-radius:8px;padding:10px 16px;margin:4px 0}
+#list{list-style:none;padding:0;margin:8px 0;text-align:left}#list li{padding:4px 0}
+.primary{background:var(--accent);color:#14261d;border:0;font-weight:700;font-size:18px;width:100%}
+.primary:disabled{opacity:.45;cursor:default}
+#count{position:absolute;top:28%;width:100%;text-align:center;font-size:72px;font-weight:800;color:var(--accent);text-shadow:0 4px 12px #000;pointer-events:none}
+</style>
+<div id="game">
+<canvas id="c"></canvas>
+<div class="hud" id="info"></div>
+<div class="hud" id="speed"></div>
+<div id="count"></div>
+<div class="pad" id="left"><button data-k="left" aria-label="Влево">◀</button><button data-k="right" aria-label="Вправо">▶</button></div>
+<div class="pad" id="right"><button data-k="down" aria-label="Тормоз и задний ход">▼</button><button data-k="up" aria-label="Газ">▲</button></div>
+<div class="pad" id="extra"><button data-k="drift">Дрифт</button></div>
+<div id="menu"><div id="card">
+<h1 id="title">Гонки сверху</h1>
+<p id="text">3 круга. Компьютер: WASD или стрелки, пробел для дрифта, R для рестарта. Телефон: кнопки на экране.</p>
+<label id="autorow"><input type="checkbox" id="auto" checked> Автогаз на телефоне</label>
+<ul id="list"></ul>
+<div id="home">
+<input type="text" id="name" maxlength="12" placeholder="Ваше имя" aria-label="Ваше имя">
+<button class="primary btn" id="create">Создать комнату</button>
+<div class="row"><input type="text" id="code" maxlength="4" inputmode="numeric" placeholder="Код комнаты" aria-label="Код комнаты"><button class="btn" id="join">Войти</button></div>
+<button class="btn" id="start">Тренировка одному</button>
+</div>
+<div id="room" hidden><button class="primary btn" id="go">Старт гонки</button> <button class="btn" id="exit">Выйти</button></div>
+<button class="btn" id="back" hidden>В меню</button>
+</div></div>
+</div>
+<script>
+const LAPS=3, HALF=85, WALL=150;
+// характеристики машины: позже их будут менять детали из магазина
+const stats={accel:420,maxSpeed:560,brake:700,turn:2.9,grip:7};
+const pts=[[500,350],[1300,300],[2100,380],[2350,750],[2050,1050],[1550,920],[1250,1150],[1450,1500],[1050,1700],[450,1550],[280,950]];
+const path=[];
+for(let i=0;i<pts.length;i++){
+  const [a,b,c,d]=[-1,0,1,2].map(o=>pts[(i+o+pts.length)%pts.length]);
+  for(let s=0;s<30;s++){const t=s/30;path.push([0,1].map(k=>.5*(2*b[k]+(c[k]-a[k])*t+(2*a[k]-5*b[k]+4*c[k]-d[k])*t*t+(3*b[k]-a[k]-3*c[k]+d[k])*t*t*t)));}
+}
+const N=path.length, START=15;
+const shape=new Path2D();path.forEach((p,i)=>i?shape.lineTo(...p):shape.moveTo(...p));shape.closePath();
+const keys={up:0,down:0,left:0,right:0,drift:0};
+let car,state='menu',timer=0,raceTime=0,lapStart=0,best=null,skids=[];
+try{best=Number(localStorage.getItem('bestLap'))||null}catch(e){}
+
+const COLORS=['#ffc928','#38b6ff','#ff5a4e','#c07cff'];
+function reset(slot=0){
+  const p=path[START],q=path[START+1];
+  const a=Math.atan2(q[1]-p[1],q[0]-p[0]);
+  const back=35+Math.floor(slot/2)*65, side=solo?0:(slot%2?38:-38);
+  car={x:p[0]-Math.cos(a)*back-Math.sin(a)*side,y:p[1]-Math.sin(a)*back+Math.cos(a)*side,a,vx:0,vy:0,idx:START,steer:0,prog:0,lap:0,color:COLORS[slot]};
+  car.idx=nearest()[0];car.prog=car.idx-START;
+  raceTime=lapStart=0;skids=[];
+}
+function nearest(){ // ищем только рядом с прошлой точкой, чтобы нельзя было срезать трассу
+  let bi=car.idx,bd=1e9;
+  for(let o=-12;o<=12;o++){const i=(car.idx+o+N)%N,d=Math.hypot(car.x-path[i][0],car.y-path[i][1]);if(d<bd){bd=d;bi=i}}
+  return [bi,bd];
+}
+function step(dt){
+  const fx=Math.cos(car.a),fy=Math.sin(car.a);
+  let f=car.vx*fx+car.vy*fy, l=-car.vx*fy+car.vy*fx;
+  const [,d0]=nearest(), off=d0>HALF;
+  if(keys.up||(autoGas()&&!keys.down)) f+=stats.accel*dt;
+  if(keys.down) f-=(f>0?stats.brake:stats.accel*.6)*dt;
+  f*=Math.exp(-(off?1.8:.35)*dt);
+  f=Math.max(-160,Math.min(stats.maxSpeed,f));
+  l*=Math.exp(-(keys.drift?1.6:off?3:stats.grip)*dt);
+  const want=keys.right-keys.left;
+  car.steer=$('game').classList.contains('touch')?car.steer+(want-car.steer)*Math.min(1,dt*(want?9:18)):want;
+  car.a+=car.steer*stats.turn*Math.max(-1,Math.min(1,f/150))*(keys.drift?1.25:1)*dt;
+  car.vx=fx*f-fy*l;car.vy=fy*f+fx*l;
+  car.x+=car.vx*dt;car.y+=car.vy*dt;
+  if(Math.abs(l)>60){skids.push([car.x-fx*16,car.y-fy*16,car.a]);if(skids.length>500)skids.shift()}
+  const [i,d]=nearest();
+  if(d>WALL){const p=path[i];car.x=p[0]+(car.x-p[0])*WALL/d;car.y=p[1]+(car.y-p[1])*WALL/d;car.vx*=.9;car.vy*=.9}
+  let delta=i-car.idx;if(delta>N/2)delta-=N;if(delta<-N/2)delta+=N;
+  car.idx=i;
+  car.prog+=delta;
+  if(car.prog>=N*(car.lap+1)){
+    car.lap++;const t=raceTime-lapStart;lapStart=raceTime;
+    if(!best||t<best){best=t;try{localStorage.setItem('bestLap',t)}catch(e){}}
+    if(car.lap>=LAPS)finish();
+  }
+}
+const $=id=>document.getElementById(id);
+const autoGas=()=>$('auto').checked&&$('game').classList.contains('touch');
+const fmt=t=>Math.floor(t/60)+':'+(t%60).toFixed(2).padStart(5,'0');
+let solo=true,ws=null,room=null,others=new Map(),sendT=0;
+function show(view,title,text){ // view: home, room, wait, solo
+  $('menu').hidden=false;$('title').textContent=title;$('text').textContent=text;
+  $('home').hidden=view!=='home'&&view!=='solo';$('room').hidden=view!=='room';$('back').hidden=view!=='wait';
+  $('start').textContent=view==='solo'?'Тренировка ещё раз':'Тренировка одному';
+}
+function rows(items){$('list').replaceChildren(...items.map(([color,text])=>{const li=document.createElement('li');li.textContent='● '+text;li.style.color=color;return li}))}
+function begin(slot){release();$("game").classList.toggle("autogas",autoGas());reset(slot);state='count';timer=3;$('menu').hidden=true;document.activeElement.blur()}
+function start(){leaveRoom();solo=true;others.clear();begin(0)}
+function finish(){
+  release();
+  if(solo){state='menu';rows([]);show('solo','Финиш!','Время: '+fmt(raceTime)+'. Лучший круг: '+fmt(best));return}
+  state='done';send({t:'pos',x:car.x,y:car.y,a:car.a,prog:car.prog});send({t:'done'});
+  show('wait','Финиш!','Ждём остальных.');$('back').hidden=true;
+}
+function send(o){if(ws&&ws.readyState===1)ws.send(JSON.stringify(o))}
+function home(text){state='menu';room=null;others.clear();rows([]);show('home','Гонки сверху',text||'3 круга, от 2 до 4 игроков.')}
+function leaveRoom(){if(room)send({t:'leave'});room=null}
+function connect(first){
+  if(ws&&ws.readyState===1)return send(first);
+  if(ws&&ws.readyState===0)return;
+  if(!location.host)return home('Для игры по сети запустите сервер и откройте игру по его адресу.');
+  $('text').textContent='Подключаюсь к серверу. Это может занять около минуты.';
+  const w=ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host);
+  w.onopen=()=>send(first);
+  w.onmessage=e=>receive(JSON.parse(e.data));
+  w.onclose=()=>{if(ws!==w)return;ws=null;if(!solo||state==='menu')home('Нет связи с сервером. Попробуйте ещё раз.')};
+}
+function showLobby(title){
+  rows(room.players.map((p,i)=>[COLORS[i],p.name+(p.id===room.you?' (вы)':'')+(p.id===room.host?', хозяин':'')]));
+  const host=room.you===room.host;
+  show('room',title||'Комната '+room.code,host?(room.players.length<2?'Отправьте друзьям код '+room.code+'. Для старта нужно минимум 2 игрока.':'Все на месте? Жмите «Старт гонки».'):'Ждём, пока хозяин начнёт гонку.');
+  $('go').hidden=!host;$('go').disabled=room.players.length<2;
+}
+let lastResults=null;
+function receive(m){
+  if(m.t==='error')home(m.text);
+  if(m.t==='room'){
+    room=m;solo=false;
+    if(lastResults){ // гонка закончилась: таблица остаётся до выхода или нового старта
+      state='menu';const l=lastResults;showLobby('Комната '+m.code);
+      rows(l.map((r,i)=>[colorOf(r.id),(r.time===null?'— '+r.name+', не финишировал':(i+1)+'. '+r.name+' '+fmt(r.time))]));
+    }else if(!m.racing)showLobby();
+  }
+  if(m.t==='go'){
+    lastResults=null;solo=false;others.clear();let mine=0;
+    m.grid.forEach((p,i)=>{if(p.id===room.you)mine=i;else others.set(p.id,{name:p.name,color:COLORS[i],x:null,y:0,a:0,tx:0,ty:0,ta:0,prog:-99})});
+    colors=new Map(m.grid.map((p,i)=>[p.id,COLORS[i]]));begin(mine);send({t:'pos',x:car.x,y:car.y,a:car.a,prog:car.prog});
+  }
+  if(m.t==='pos'){const o=others.get(m.id);if(o){o.tx=m.x;o.ty=m.y;o.ta=m.a;o.prog=m.prog;if(o.x===null){o.x=m.x;o.y=m.y;o.a=m.a}}}
+  if(m.t==='left')others.delete(m.id);
+  if(m.t==='results'){
+    if(m.final)lastResults=m.list;
+    if(state==='done'&&!m.final){
+      rows(m.list.map((r,i)=>[colorOf(r.id),r.time===null?r.name+' ещё едет':(i+1)+'. '+r.name+' '+fmt(r.time)]));
+      $('text').textContent='Ждём остальных. На финиш есть 30 секунд после первого гонщика.';
+    }
+    if(m.final)release();
+  }
+}
+let colors=new Map();
+const colorOf=id=>colors.get(id)||'#fff';
+const myName=()=>{const n=$('name').value.trim();try{localStorage.setItem('name',n)}catch(e){}return n};
+try{$('name').value=localStorage.getItem('name')||''}catch(e){}
+$('start').onclick=start;
+$('create').onclick=()=>{solo=false;lastResults=null;connect({t:'create',name:myName()})};
+$('join').onclick=()=>{const code=$('code').value.trim();if(!/^\d{4}$/.test(code)){$('text').textContent='Введите 4 цифры кода комнаты.';return}solo=false;lastResults=null;connect({t:'join',name:myName(),code})};
+$('go').onclick=()=>send({t:'go'});
+$('exit').onclick=()=>{leaveRoom();lastResults=null;home()};
+
+const map={KeyW:'up',ArrowUp:'up',KeyS:'down',ArrowDown:'down',KeyA:'left',ArrowLeft:'left',KeyD:'right',ArrowRight:'right',Space:'drift'};
+addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;if(map[e.code]){keys[map[e.code]]=1;e.preventDefault()}if(e.code==='KeyR'&&solo&&state!=='menu')start()});
+addEventListener('keyup',e=>{if(map[e.code])keys[map[e.code]]=0});
+function release(){touches.clear();for(const k in keys)keys[k]=0;document.querySelectorAll('.pad button').forEach(b=>b.classList.remove('on'))}
+addEventListener('blur',release);
+if(matchMedia('(pointer: coarse)').matches)$('game').classList.add('touch');
+addEventListener('touchstart',()=>$('game').classList.add('touch'),{once:true});
+const touches=new Map(),buttons=[...document.querySelectorAll('.pad button')];
+function hit(x,y){ // ближайшая кнопка с запасом вокруг неё
+  let best=null,bd=1.25;
+  for(const b of buttons){const r=b.getBoundingClientRect();if(!r.width)continue;const d=Math.hypot(x-r.x-r.width/2,y-r.y-r.height/2)/(r.width/2);if(d<bd){bd=d;best=b}}
+  return best;
+}
+function sync(){const held=new Set(touches.values());for(const b of buttons){keys[b.dataset.k]=+held.has(b);b.classList.toggle('on',held.has(b))}}
+$('game').addEventListener('pointerdown',e=>{if(!$('menu').hidden)return;const b=hit(e.clientX,e.clientY);if(b){e.preventDefault();touches.set(e.pointerId,b);sync()}});
+addEventListener('pointermove',e=>{if(touches.has(e.pointerId)){touches.set(e.pointerId,hit(e.clientX,e.clientY));sync()}});
+for(const n of ['pointerup','pointercancel'])addEventListener(n,e=>{if(touches.delete(e.pointerId))sync()});
+addEventListener('contextmenu',e=>e.preventDefault());
+const cv=$('c'),g=cv.getContext('2d');
+let W,H;
+function resize(){const r=devicePixelRatio||1;W=cv.clientWidth;H=cv.clientHeight;cv.width=W*r;cv.height=H*r;g.setTransform(r,0,0,r,0,0)}
+addEventListener('resize',resize);
+function drawCar(c,color){
+  g.save();g.translate(c.x,c.y);g.rotate(c.a);
+  g.fillStyle='#111';for(const x of[-18,10])for(const y of[-17,10])g.fillRect(x,y,12,7);
+  g.fillStyle=color;g.beginPath();g.roundRect(-24,-13,48,26,8);g.fill();
+  g.fillStyle='#1c2b36';g.fillRect(2,-10,10,20);g.fillRect(-15,-9,6,18);
+  g.fillStyle='#fff';g.fillRect(20,-10,4,5);g.fillRect(20,5,4,5);
+  g.restore();
+}
+const line=(w,c,dash=[])=>{g.lineWidth=w;g.strokeStyle=c;g.setLineDash(dash);g.stroke(shape);g.setLineDash([])};
+function draw(){
+  g.fillStyle='#1f4d33';g.fillRect(0,0,W,H);
+  const z=Math.max(.5,Math.min(1,Math.min(W,H)/700));
+  g.save();g.translate(W/2,H/2);g.scale(z,z);g.translate(-car.x,-car.y);
+  g.fillStyle='#235739';for(let x=-400;x<3000;x+=200)g.fillRect(x,-500,100,2800);
+  g.lineJoin='round';
+  line(WALL*2+40,'#c9cfc6');line(WALL*2+22,'#3b6b3f');
+  line(HALF*2+20,'#e8e8e2');line(HALF*2+20,'#d9382f',[30,30]);
+  line(HALF*2,'#42474b');line(4,'#ffffff66',[28,34]);
+  const p=path[START],q=path[START+1];
+  g.save();g.translate(...p);g.rotate(Math.atan2(q[1]-p[1],q[0]-p[0]));
+  for(let y=0;y<10;y++)for(let x=0;x<2;x++){g.fillStyle=(x+y)%2?'#111':'#fff';g.fillRect(x*17-17,y*17-85,17,17)}
+  g.restore();
+  g.fillStyle='#0006';
+  for(const [x,y,a] of skids){g.save();g.translate(x,y);g.rotate(a);g.fillRect(-3,-11,6,5);g.fillRect(-3,6,6,5);g.restore()}
+  g.textAlign='center';g.font='bold 15px system-ui';
+  for(const o of others.values())if(o.x!==null){drawCar(o,o.color);g.fillStyle='#fff';g.fillText(o.name,o.x,o.y-32)}
+  drawCar(car,car.color);g.restore();
+  // мини-карта
+  const s=Math.min(130,W*.28)/2600;
+  g.save();g.translate(W/2-1300*s,12-150*s);g.scale(s,s);line(90,'#ffffffaa');
+  for(const o of [...others.values(),car])if(o.x!==null){g.fillStyle=o.color;g.beginPath();g.arc(o.x,o.y,75,0,7);g.fill()}
+  g.restore();
+  $('info').innerHTML='<b>Круг '+Math.min(car.lap+1,LAPS)+'/'+LAPS+'</b>'+(solo?'':'<small>Место: '+(1+[...others.values()].filter(o=>o.prog>car.prog).length)+' из '+(others.size+1)+'</small>')+'<small>'+fmt(raceTime)+'</small><small>Рекорд: '+(best?fmt(best):'нет')+'</small>';
+  $('speed').innerHTML='<b>'+Math.round(Math.hypot(car.vx,car.vy)*.4)+'</b><small>км/ч</small>';
+}
+let last=performance.now(),acc=0;
+function loop(now){
+  acc+=Math.min(.1,(now-last)/1000);last=now;
+  while(acc>=1/120){
+    const dt=1/120;acc-=dt;
+    if(state==='count'){timer-=dt;if(timer<=0){state='race';timer=.8}}
+    else if(state==='race'){raceTime+=dt;timer-=dt;step(dt)}
+  }
+  for(const o of others.values()){const k=.25;o.x!==null&&(o.x+=(o.tx-o.x)*k,o.y+=(o.ty-o.y)*k,o.a+=Math.atan2(Math.sin(o.ta-o.a),Math.cos(o.ta-o.a))*k)}
+  $('count').textContent=state==='count'?Math.ceil(timer):state==='race'&&timer>0?'СТАРТ!':'';
+  draw();requestAnimationFrame(loop);
+}
+setInterval(()=>{if(!solo&&(state==='race'))send({t:'pos',x:Math.round(car.x),y:Math.round(car.y),a:+car.a.toFixed(3),prog:car.prog})},50);
+resize();reset();home();requestAnimationFrame(loop);
+</script>
